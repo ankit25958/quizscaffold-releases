@@ -1,0 +1,33 @@
+name: Sync Kiosk Version to Cloudflare KV
+
+on:
+  release:
+    types: [published]
+
+jobs:
+  sync-kv:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Push HMAC-signed version metadata to Cloudflare Worker
+        env:
+          KIOSK_WS_SECRET: ${{ secrets.KIOSK_WS_SECRET }}
+          TAG_NAME: ${{ github.event.release.tag_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ -z "$KIOSK_WS_SECRET" ]; then
+            echo "Error: KIOSK_WS_SECRET repository secret is not set."
+            exit 1
+          fi
+          VERSION="${TAG_NAME#v}"
+          UPDATE_URL="https://github.com/${REPO}/releases/download/${TAG_NAME}/QSExamsKiosk.exe"
+          TS=$(date +%s)
+          BODY=$(printf '{"latest_version":"%s","min_version":"%s","update_url":"%s","release_notes":"Performance improvements, smoother updates, and enhanced exam reliability."}' "$VERSION" "$VERSION" "$UPDATE_URL")
+          SIG=$(printf '%s.%s' "$TS" "$BODY" | openssl dgst -sha256 -hmac "$KIOSK_WS_SECRET" | awk '{print $2}')
+          HTTP_CODE=$(curl -sS -o /tmp/resp.txt -w "%{http_code}" -X POST \
+            -H "Content-Type: application/json" \
+            -H "X-QS-Timestamp: ${TS}" \
+            -H "X-QS-Signature: ${SIG}" \
+            -d "$BODY" \
+            "https://qsexams-kiosk-push.k78105919.workers.dev/config/version")
+          echo "Cloudflare KV sync HTTP ${HTTP_CODE}: $(cat /tmp/resp.txt)"
+          test "$HTTP_CODE" -eq 200
